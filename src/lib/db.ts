@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import { runSeed } from "./seed-core.ts";
 
 let dbInstance: DatabaseSync | null = null;
 
@@ -149,9 +150,8 @@ export function ensureSeeded(): DatabaseSync {
   const db = getDb();
   const row = db.prepare("SELECT COUNT(*) as cnt FROM school_responses").get() as { cnt: number };
   if (row.cnt === 0) {
-    throw new Error(
-      `Database at ${getDbPath()} is empty. Run "pnpm seed" to import the PBL and Grant CSV datasets.`
-    );
+    // Auto-seed on cold start so cloning + `pnpm dev` works even before running `pnpm seed`
+    runSeed();
   }
   return db;
 }
