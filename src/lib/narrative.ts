@@ -36,54 +36,62 @@ async function tryOptionalLlm(
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const primaryModel = process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
+  const candidateModels =
+    primaryModel === "gemini-3.8-flash"
+      ? [primaryModel]
+      : [primaryModel, "gemini-3.8-flash"];
 
-  try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
+  for (const model of candidateModels) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      model
+    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
         },
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: `Write a crisp, factual report narrative using ONLY the verified JSON facts below. Never invent districts, schools, numbers, or media IDs not in the JSON.\n\n${structuredFactsJson}`,
-              },
-            ],
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: systemPrompt }],
           },
-        ],
-        generationConfig: {
-          temperature: 0.2,
-        },
-      }),
-    });
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `Write a crisp, factual report narrative using ONLY the verified JSON facts below. Never invent districts, schools, numbers, or media IDs not in the JSON.\n\n${structuredFactsJson}`,
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.2,
+          },
+        }),
+      });
 
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      candidates?: Array<{
-        content?: {
-          parts?: Array<{ text?: string }>;
-        };
-      }>;
-    };
-    const content = data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? "")
-      .join("")
-      .trim();
-    if (!content) return null;
-    return { text: content, provider: `Google Gemini (${model})` };
-  } catch {
-    return null;
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ text?: string }>;
+          };
+        }>;
+      };
+      const content = data.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? "")
+        .join("")
+        .trim();
+      if (!content) continue;
+      return { text: content, provider: `Google Gemini (${model})` };
+    } catch {
+      continue;
+    }
   }
+  return null;
 }
 
 export async function generateGrantNarrative(
