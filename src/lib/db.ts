@@ -1,9 +1,29 @@
-import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import { runSeed } from "./seed-core.ts";
+import { Pool, type PoolClient } from "pg";
+import { DatabaseSync } from "node:sqlite";
 
-let dbInstance: DatabaseSync | null = null;
+export type DbDialect = "postgres" | "sqlite";
+
+export interface DbClient {
+  dialect: DbDialect;
+  queryAll<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+  queryOne<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | undefined>;
+  execute(sql: string, params?: unknown[]): Promise<void>;
+  execScript(sql: string): Promise<void>;
+  withTransaction<T>(fn: (tx: DbClient) => Promise<T>): Promise<T>;
+}
+
+const globalForDb = globalThis as unknown as {
+  __m4cPgPool?: Pool;
+  __m4cSqlite?: DatabaseSync;
+  __m4cSchemaReady?: boolean;
+  __m4cSeedPromise?: Promise<void> | null;
+};
+
+export function isPostgresConfigured(): boolean {
+  return Boolean(process.env.DATABASE_URL?.trim());
+}
 
 export function getDbPath(): string {
   const configured = process.env.DATABASE_PATH;
@@ -16,13 +36,119 @@ export function getDbPath(): string {
   return path.join(process.cwd(), "data", "pbl_intelligence.db");
 }
 
-export function initSchema(db: DatabaseSync): void {
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
+function toPgSql(sql: string): string {
+  let idx = 0;
+  return sql.replace(/\?/g, () => `$${++idx}`);
+}
+
+function makePgClient(runner: Pool | PoolClient, poolForTx?: Pool): DbClient {
+  return {
+    dialect: "postgres",
+    async queryAll<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+      const res = await runner.query(toPgSql(sql), params);
+      return res.rows as T[];
+    },
+    async queryOne<T>(sql: string, params: unknown[] = []): Promise<T | undefined> {
+      const res = await runner.query(toPgSql(sql), params);
+      return res.rows[0] as T | undefined;
+    },
+    async execute(sql: string, params: unknown[] = []): Promise<void> {
+      await runner.query(toPgSql(sql), params);
+    },
+    async execScript(sql: string): Promise<void> {
+      await runner.query(sql);
+    },
+    async withTransaction<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
+      if (!poolForTx) {
+        return fn(this);
+      }
+      const client = await poolForTx.connect();
+      try {
+        await client.query("BEGIN");
+        const txClient = makePgClient(client);
+        const result = await fn(txClient);
+        await client.query("COMMIT");
+        return result;
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+  };
+}
+
+function getSqliteInstance(): DatabaseSync {
+  if (globalForDb.__m4cSqlite) return globalForDb.__m4cSqlite;
+  const dbPath = getDbPath();
+  const dir = path.dirname(dbPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath);
+  globalForDb.__m4cSqlite = db;
+  return db;
+}
+
+function makeSqliteClient(db: DatabaseSync): DbClient {
+  return {
+    dialect: "sqlite",
+    async queryAll<T>(sql: string, params: unknown[] = []): Promise<T[]> {
+      const rows = db.prepare(sql).all(...(params as Array<string | number | null>));
+      return rows.map((r) => ({ ...(r as Record<string, unknown>) })) as T[];
+    },
+    async queryOne<T>(sql: string, params: unknown[] = []): Promise<T | undefined> {
+      const row = db.prepare(sql).get(...(params as Array<string | number | null>));
+      return row ? ({ ...(row as Record<string, unknown>) } as T) : undefined;
+    },
+    async execute(sql: string, params: unknown[] = []): Promise<void> {
+      db.prepare(sql).run(...(params as Array<string | number | null>));
+    },
+    async execScript(sql: string): Promise<void> {
+      db.exec(sql);
+    },
+    async withTransaction<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
+      db.exec("BEGIN TRANSACTION");
+      try {
+        const res = await fn(this);
+        db.exec("COMMIT");
+        return res;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+  };
+}
+
+export function getDbClient(): DbClient {
+  if (isPostgresConfigured()) {
+    if (!globalForDb.__m4cPgPool) {
+      globalForDb.__m4cPgPool = new Pool({
+        connectionString: process.env.DATABASE_URL!.trim(),
+        max: 5,
+      });
+    }
+    return makePgClient(globalForDb.__m4cPgPool, globalForDb.__m4cPgPool);
+  }
+  return makeSqliteClient(getSqliteInstance());
+}
+
+export async function initSchema(client: DbClient): Promise<void> {
+  const idCol =
+    client.dialect === "postgres"
+      ? "SERIAL PRIMARY KEY"
+      : "INTEGER PRIMARY KEY AUTOINCREMENT";
+  const floatType = client.dialect === "postgres" ? "DOUBLE PRECISION" : "REAL";
+  const pragma =
+    client.dialect === "sqlite" ? "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;" : "";
+
+  await client.execScript(`
+    ${pragma}
 
     CREATE TABLE IF NOT EXISTS school_responses (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${idCol},
       reporting_month TEXT NOT NULL,
       submitted_at TEXT NOT NULL,
       school_name TEXT NOT NULL,
@@ -47,7 +173,7 @@ export function initSchema(db: DatabaseSync): void {
       c8_math_attendance INTEGER NOT NULL,
       total_enrollment INTEGER NOT NULL,
       total_attendance INTEGER NOT NULL,
-      attendance_rate REAL NOT NULL,
+      attendance_rate ${floatType} NOT NULL,
       csv_risk_status TEXT NOT NULL
     );
 
@@ -58,7 +184,7 @@ export function initSchema(db: DatabaseSync): void {
       ON school_responses (school_code, reporting_month);
 
     CREATE TABLE IF NOT EXISTS grant_finance_lines (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${idCol},
       grant_id TEXT NOT NULL,
       donor TEXT NOT NULL,
       grant_name TEXT NOT NULL,
@@ -67,10 +193,10 @@ export function initSchema(db: DatabaseSync): void {
       covered_districts TEXT NOT NULL,
       reporting_month TEXT NOT NULL,
       budget_line TEXT NOT NULL,
-      approved_budget_units REAL NOT NULL,
-      monthly_utilized_units REAL NOT NULL,
-      cumulative_utilized_units REAL NOT NULL,
-      cumulative_utilization_rate REAL NOT NULL,
+      approved_budget_units ${floatType} NOT NULL,
+      monthly_utilized_units ${floatType} NOT NULL,
+      cumulative_utilized_units ${floatType} NOT NULL,
+      cumulative_utilization_rate ${floatType} NOT NULL,
       finance_note TEXT NOT NULL
     );
 
@@ -78,7 +204,7 @@ export function initSchema(db: DatabaseSync): void {
       ON grant_finance_lines (grant_id, reporting_month);
 
     CREATE TABLE IF NOT EXISTS grant_performance (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${idCol},
       grant_id TEXT NOT NULL,
       donor TEXT NOT NULL,
       grant_name TEXT NOT NULL,
@@ -89,12 +215,12 @@ export function initSchema(db: DatabaseSync): void {
       covered_districts TEXT NOT NULL,
       sampled_school_records INTEGER NOT NULL,
       schools_completed_pbl INTEGER NOT NULL,
-      pbl_completion_rate REAL NOT NULL,
+      pbl_completion_rate ${floatType} NOT NULL,
       schools_with_evidence INTEGER NOT NULL,
-      evidence_submission_rate REAL NOT NULL,
+      evidence_submission_rate ${floatType} NOT NULL,
       total_enrollment INTEGER NOT NULL,
       total_attendance INTEGER NOT NULL,
-      attendance_rate REAL NOT NULL,
+      attendance_rate ${floatType} NOT NULL,
       risk_status TEXT NOT NULL,
       milestone_summary TEXT NOT NULL,
       draft_report_text TEXT NOT NULL
@@ -104,7 +230,7 @@ export function initSchema(db: DatabaseSync): void {
       ON grant_performance (grant_id, reporting_month);
 
     CREATE TABLE IF NOT EXISTS evidence_media (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${idCol},
       record_id TEXT NOT NULL UNIQUE,
       record_type TEXT NOT NULL,
       grant_id TEXT NOT NULL,
@@ -131,30 +257,41 @@ export function initSchema(db: DatabaseSync): void {
       due_date TEXT NOT NULL,
       status TEXT NOT NULL,
       linked_metric TEXT NOT NULL,
-      linked_value REAL NOT NULL
+      linked_value ${floatType} NOT NULL
     );
   `);
 }
 
-export function getDb(): DatabaseSync {
-  if (dbInstance) return dbInstance;
-  const dbPath = getDbPath();
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+export async function ensureSeeded(): Promise<DbClient> {
+  const client = getDbClient();
+  if (!globalForDb.__m4cSchemaReady) {
+    await initSchema(client);
+    globalForDb.__m4cSchemaReady = true;
   }
-  const db = new DatabaseSync(dbPath);
-  initSchema(db);
-  dbInstance = db;
-  return db;
+
+  const row = await client.queryOne<{ cnt: number | string }>(
+    "SELECT COUNT(*) as cnt FROM school_responses"
+  );
+  const count = Number(row?.cnt ?? 0);
+
+  if (count === 0) {
+    if (!globalForDb.__m4cSeedPromise) {
+      globalForDb.__m4cSeedPromise = (async () => {
+        const { runSeed } = await import("./seed-core.ts");
+        await runSeed();
+      })().finally(() => {
+        globalForDb.__m4cSeedPromise = null;
+      });
+    }
+    await globalForDb.__m4cSeedPromise;
+  }
+
+  return client;
 }
 
-export function ensureSeeded(): DatabaseSync {
-  const db = getDb();
-  const row = db.prepare("SELECT COUNT(*) as cnt FROM school_responses").get() as { cnt: number };
-  if (row.cnt === 0) {
-    // Auto-seed on cold start so cloning + `pnpm dev` works even before running `pnpm seed`
-    runSeed();
+export async function closeDbPool(): Promise<void> {
+  if (globalForDb.__m4cPgPool) {
+    await globalForDb.__m4cPgPool.end();
+    globalForDb.__m4cPgPool = undefined;
   }
-  return db;
 }

@@ -3,13 +3,14 @@ import { ensureSeeded } from "@/lib/db";
 
 export async function GET() {
   try {
-    const db = ensureSeeded();
-    const row = db
-      .prepare("SELECT COUNT(*) as schoolRows FROM school_responses")
-      .get() as { schoolRows: number };
+    const db = await ensureSeeded();
+    const row = await db.queryOne<{ schoolRows: number | string }>(
+      "SELECT COUNT(*) as \"schoolRows\" FROM school_responses"
+    );
     return NextResponse.json({
       status: "ok",
-      schoolRows: row.schoolRows,
+      dialect: db.dialect,
+      schoolRows: Number(row?.schoolRows ?? 0),
       aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       aiDisabledByEnv: process.env.DISABLE_AI_NARRATIVE?.toLowerCase() === "true",
     });

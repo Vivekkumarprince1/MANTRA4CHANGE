@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const payload = getDashboardPayload(parsed.data);
+    const payload = await getDashboardPayload(parsed.data);
     return NextResponse.json(payload);
   } catch (error) {
     return NextResponse.json(

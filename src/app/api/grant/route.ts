@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const payload = getGrantReportPayload(parsed.data.grantId, parsed.data.month);
+    const payload = await getGrantReportPayload(parsed.data.grantId, parsed.data.month);
     return NextResponse.json(payload);
   } catch (error) {
     return NextResponse.json(

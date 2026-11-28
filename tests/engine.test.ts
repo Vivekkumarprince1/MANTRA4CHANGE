@@ -32,9 +32,9 @@ describe("Deterministic Risk Engine", () => {
   });
 });
 
-describe("Program Intelligence Analytics (SQLite Seeded)", () => {
-  it("aggregates all 2,300 schools per month and computes MoM movements", () => {
-    const sep = getDashboardPayload({
+describe("Program Intelligence Analytics (Seeded DB)", () => {
+  it("aggregates all 2,300 schools per month and computes MoM movements", async () => {
+    const sep = await getDashboardPayload({
       month: "2025-09",
       district: "all",
       block: "all",
@@ -51,9 +51,9 @@ describe("Program Intelligence Analytics (SQLite Seeded)", () => {
     expect(sep.recommendedActions.length).toBe(5);
   });
 
-  it("updates metrics when filtering by district, grade, and subject", () => {
-    const allSep = getDashboardPayload({ month: "2025-09" });
-    const distASciClass6 = getDashboardPayload({
+  it("updates metrics when filtering by district, grade, and subject", async () => {
+    const allSep = await getDashboardPayload({ month: "2025-09" });
+    const distASciClass6 = await getDashboardPayload({
       month: "2025-09",
       district: "District A",
       grade: "6",
@@ -68,8 +68,8 @@ describe("Program Intelligence Analytics (SQLite Seeded)", () => {
 });
 
 describe("Grant Reconciliation & AI-Disabled Narrative Fallback", () => {
-  it("reconciles GRANT_AA_2025 July 2025 metrics identically with primary CSV rows", () => {
-    const grant = getGrantReportPayload("GRANT_AA_2025", "2025-07");
+  it("reconciles GRANT_AA_2025 July 2025 metrics identically with primary CSV rows", async () => {
+    const grant = await getGrantReportPayload("GRANT_AA_2025", "2025-07");
 
     expect(grant.performance.sampled_school_records).toBe(661);
     expect(grant.reconciledFromPrimary.totalSchools).toBe(661);
@@ -82,7 +82,7 @@ describe("Grant Reconciliation & AI-Disabled Narrative Fallback", () => {
   });
 
   it("produces grounded grant and program narratives with AI disabled", async () => {
-    const grant = getGrantReportPayload("GRANT_AA_2025", "2025-09");
+    const grant = await getGrantReportPayload("GRANT_AA_2025", "2025-09");
     const grantNarrative = await generateGrantNarrative(grant, { disableAi: true });
 
     expect(grantNarrative.mode).toBe("deterministic");
@@ -91,7 +91,7 @@ describe("Grant Reconciliation & AI-Disabled Narrative Fallback", () => {
     expect(grantNarrative.narrative).toContain("93.5%");
     expect(grantNarrative.narrative).toContain("MEDIA_AA_01");
 
-    const dash = getDashboardPayload({ month: "2025-09" });
+    const dash = await getDashboardPayload({ month: "2025-09" });
     const progNarrative = await generateProgramNarrative(dash, { disableAi: true });
     expect(progNarrative.mode).toBe("deterministic");
     expect(progNarrative.traceability.factsUsed.length).toBeGreaterThanOrEqual(4);
@@ -121,7 +121,7 @@ describe("Grant Reconciliation & AI-Disabled Narrative Fallback", () => {
       )) as typeof fetch;
 
     try {
-      const grant = getGrantReportPayload("GRANT_AA_2025", "2025-09");
+      const grant = await getGrantReportPayload("GRANT_AA_2025", "2025-09");
       const res = await generateGrantNarrative(grant, { disableAi: false });
       expect(res.mode).toBe("ai");
       expect(res.provider).toContain("Google Gemini");

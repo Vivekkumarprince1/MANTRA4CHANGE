@@ -117,7 +117,7 @@ Normalized into 5 SQLite tables via [`src/lib/db.ts`](src/lib/db.ts) and [`scrip
 ## 5. AI Integration & Guardrails
 
 - **Runtime Flow**: `Deterministic SQLite Queries → Structured Facts JSON → Narrative Generator → Citation Validator`
-- **No Raw CSVs to LLM**: If `GEMINI_API_KEY` is configured, only the summarized structured facts JSON and selected evidence metadata are sent to Google Gemini (`GEMINI_MODEL`, default `gemini-2.5-flash`).
+- **No Raw CSVs to LLM**: If `GEMINI_API_KEY` is configured, only the summarized structured facts JSON and selected evidence metadata are sent to Google Gemini (`GEMINI_MODEL`, default `gemini-3.8-flash`).
 - **AI-Disabled Guardrail**: Setting `DISABLE_AI_NARRATIVE=true` (or clicking the **AI Disabled / 100% Deterministic** toggle in the app header) forces the rule-based narrative engine. All dashboard KPIs, MoM trends, risk classifications, grant fact panels, primary CSV reconciliations, and report narratives continue to function without external AI calls.
 - **Traceability**: Every generated narrative includes a **Source Facts & Citation Traceability** panel showing the exact computed metrics, data sources, and cited evidence IDs.
 

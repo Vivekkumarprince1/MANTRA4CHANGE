@@ -36,7 +36,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (parsed.data.type === "grant") {
-      const grantPayload = getGrantReportPayload(parsed.data.grantId, parsed.data.month);
+      const grantPayload = await getGrantReportPayload(parsed.data.grantId, parsed.data.month);
       const result = await generateGrantNarrative(grantPayload, {
         disableAi: parsed.data.disableAi,
         selectedEvidenceIds: parsed.data.selectedEvidenceIds,
@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(result);
     }
 
-    const dashboardPayload = getDashboardPayload({
+    const dashboardPayload = await getDashboardPayload({
       month: parsed.data.month,
       district: parsed.data.district,
       block: parsed.data.block,

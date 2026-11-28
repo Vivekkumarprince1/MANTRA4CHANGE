@@ -157,8 +157,8 @@ export function aggregateRows(
   };
 }
 
-function querySchoolRows(filters: Partial<ProgramFilters>): SchoolResponseRow[] {
-  const db = ensureSeeded();
+async function querySchoolRows(filters: Partial<ProgramFilters>): Promise<SchoolResponseRow[]> {
+  const db = await ensureSeeded();
   const clauses: string[] = [];
   const params: Array<string> = [];
 
@@ -176,19 +176,22 @@ function querySchoolRows(filters: Partial<ProgramFilters>): SchoolResponseRow[] 
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-  return db
-    .prepare(`SELECT * FROM school_responses ${whereSql} ORDER BY district, block, school_code`)
-    .all(...params) as unknown as SchoolResponseRow[];
+  return db.queryAll<SchoolResponseRow>(
+    `SELECT * FROM school_responses ${whereSql} ORDER BY district, block, school_code`,
+    params
+  );
 }
 
-function getFilterOptions(): DashboardPayload["filterOptions"] {
-  const db = ensureSeeded();
-  const monthRows = db
-    .prepare("SELECT DISTINCT reporting_month FROM school_responses ORDER BY reporting_month")
-    .all() as Array<{ reporting_month: string }>;
-  const distBlockRows = db
-    .prepare("SELECT DISTINCT district, block FROM school_responses ORDER BY district, block")
-    .all() as Array<{ district: string; block: string }>;
+async function getFilterOptions(): Promise<DashboardPayload["filterOptions"]> {
+  const db = await ensureSeeded();
+  const [monthRows, distBlockRows] = await Promise.all([
+    db.queryAll<{ reporting_month: string }>(
+      "SELECT DISTINCT reporting_month FROM school_responses ORDER BY reporting_month"
+    ),
+    db.queryAll<{ district: string; block: string }>(
+      "SELECT DISTINCT district, block FROM school_responses ORDER BY district, block"
+    ),
+  ]);
 
   const blocksByDistrict: Record<string, string[]> = {};
   for (const r of distBlockRows) {
@@ -328,15 +331,15 @@ function makeDelta(
   };
 }
 
-function syncRecommendedActions(params: {
+async function syncRecommendedActions(params: {
   month: string;
   summary: AggregatedMetrics;
   priorityDistricts: GeographyPerformance[];
   priorityBlocks: GeographyPerformance[];
   gradeBreakdown: GradeBreakdown[];
   subjectBreakdown: SubjectBreakdown[];
-}): RecommendedAction[] {
-  const db = ensureSeeded();
+}): Promise<RecommendedAction[]> {
+  const db = await ensureSeeded();
   const candidates: RecommendedAction[] = [];
 
   const worstDist = params.priorityDistricts[0];
@@ -441,35 +444,33 @@ function syncRecommendedActions(params: {
   });
 
   // Upsert metadata without overwriting user-updated status if already persisted
-  const insertOrIgnore = db.prepare(`
-    INSERT OR IGNORE INTO recommended_actions (
-      id, reporting_month, scope_type, scope_label, title, rationale,
-      owner, priority, due_date, status, linked_metric, linked_value
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
   for (const c of candidates) {
-    insertOrIgnore.run(
-      c.id,
-      c.reportingMonth,
-      c.scopeType,
-      c.scopeLabel,
-      c.title,
-      c.rationale,
-      c.owner,
-      c.priority,
-      c.dueDate,
-      c.status,
-      c.linkedMetric,
-      c.linkedValue
+    await db.execute(
+      `INSERT INTO recommended_actions (
+        id, reporting_month, scope_type, scope_label, title, rationale,
+        owner, priority, due_date, status, linked_metric, linked_value
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (id) DO NOTHING`,
+      [
+        c.id,
+        c.reportingMonth,
+        c.scopeType,
+        c.scopeLabel,
+        c.title,
+        c.rationale,
+        c.owner,
+        c.priority,
+        c.dueDate,
+        c.status,
+        c.linkedMetric,
+        c.linkedValue,
+      ]
     );
   }
 
   const ids = candidates.map((c) => c.id);
   const placeholders = ids.map(() => "?").join(",");
-  const persisted = db
-    .prepare(`SELECT * FROM recommended_actions WHERE id IN (${placeholders})`)
-    .all(...ids) as Array<{
+  const persisted = await db.queryAll<{
     id: string;
     reporting_month: string;
     scope_type: RecommendedAction["scopeType"];
@@ -482,7 +483,7 @@ function syncRecommendedActions(params: {
     status: RecommendedAction["status"];
     linked_metric: string;
     linked_value: number;
-  }>;
+  }>(`SELECT * FROM recommended_actions WHERE id IN (${placeholders})`, ids);
 
   const statusById = new Map(persisted.map((p) => [p.id, p.status]));
   return candidates.map((c) => ({
@@ -491,30 +492,26 @@ function syncRecommendedActions(params: {
   }));
 }
 
-export function updateRecommendedActionStatus(
+export async function updateRecommendedActionStatus(
   id: string,
   status: RecommendedAction["status"]
-): RecommendedAction | null {
-  const db = ensureSeeded();
-  db.prepare("UPDATE recommended_actions SET status = ? WHERE id = ?").run(status, id);
-  const row = db
-    .prepare("SELECT * FROM recommended_actions WHERE id = ?")
-    .get(id) as
-    | {
-        id: string;
-        reporting_month: string;
-        scope_type: RecommendedAction["scopeType"];
-        scope_label: string;
-        title: string;
-        rationale: string;
-        owner: string;
-        priority: RecommendedAction["priority"];
-        due_date: string;
-        status: RecommendedAction["status"];
-        linked_metric: string;
-        linked_value: number;
-      }
-    | undefined;
+): Promise<RecommendedAction | null> {
+  const db = await ensureSeeded();
+  await db.execute("UPDATE recommended_actions SET status = ? WHERE id = ?", [status, id]);
+  const row = await db.queryOne<{
+    id: string;
+    reporting_month: string;
+    scope_type: RecommendedAction["scopeType"];
+    scope_label: string;
+    title: string;
+    rationale: string;
+    owner: string;
+    priority: RecommendedAction["priority"];
+    due_date: string;
+    status: RecommendedAction["status"];
+    linked_metric: string;
+    linked_value: number;
+  }>("SELECT * FROM recommended_actions WHERE id = ?", [id]);
   if (!row) return null;
   return {
     id: row.id,
@@ -532,8 +529,10 @@ export function updateRecommendedActionStatus(
   };
 }
 
-export function getDashboardPayload(rawFilters?: Partial<ProgramFilters>): DashboardPayload {
-  const filterOptions = getFilterOptions();
+export async function getDashboardPayload(
+  rawFilters?: Partial<ProgramFilters>
+): Promise<DashboardPayload> {
+  const filterOptions = await getFilterOptions();
   const filters: ProgramFilters = {
     month: rawFilters?.month || "2025-09",
     district: rawFilters?.district || "all",
@@ -551,7 +550,23 @@ export function getDashboardPayload(rawFilters?: Partial<ProgramFilters>): Dashb
     filters.block = "all";
   }
 
-  const currentRows = querySchoolRows(filters);
+  // Fetch all 3 months for the selected geography once to minimize DB round-trips
+  const allMonthRowsForGeo = await querySchoolRows({
+    month: "all",
+    district: filters.district,
+    block: filters.block,
+  });
+
+  const rowsByMonth = new Map<string, SchoolResponseRow[]>();
+  for (const r of allMonthRowsForGeo) {
+    if (!rowsByMonth.has(r.reporting_month)) rowsByMonth.set(r.reporting_month, []);
+    rowsByMonth.get(r.reporting_month)!.push(r);
+  }
+
+  const currentRows =
+    filters.month === "all"
+      ? allMonthRowsForGeo
+      : rowsByMonth.get(filters.month) ?? [];
   const summary = aggregateRows(currentRows, filters.grade, filters.subject);
 
   // Determine comparison month for MoM movement
@@ -559,16 +574,14 @@ export function getDashboardPayload(rawFilters?: Partial<ProgramFilters>): Dashb
     filters.month === "all" ? "2025-07" : PREVIOUS_MONTH[filters.month] ?? null;
   const comparisonCurrentRows =
     filters.month === "all"
-      ? querySchoolRows({ ...filters, month: "2025-09" })
+      ? rowsByMonth.get("2025-09") ?? []
       : currentRows;
   const comparisonCurrentSummary =
     filters.month === "all"
       ? aggregateRows(comparisonCurrentRows, filters.grade, filters.subject)
       : summary;
 
-  const prevRows = prevMonth
-    ? querySchoolRows({ ...filters, month: prevMonth })
-    : [];
+  const prevRows = prevMonth ? rowsByMonth.get(prevMonth) ?? [] : [];
   const prevSummary =
     prevRows.length > 0 ? aggregateRows(prevRows, filters.grade, filters.subject) : null;
 
@@ -601,7 +614,7 @@ export function getDashboardPayload(rawFilters?: Partial<ProgramFilters>): Dashb
 
   // Monthly trend across all 3 months with district/block/grade/subject filters applied
   const monthlyTrend: MonthlyTrendPoint[] = filterOptions.months.map((m) => {
-    const mRows = querySchoolRows({ ...filters, month: m });
+    const mRows = rowsByMonth.get(m) ?? [];
     const mAgg = aggregateRows(mRows, filters.grade, filters.subject);
     return {
       month: m,
@@ -740,7 +753,7 @@ export function getDashboardPayload(rawFilters?: Partial<ProgramFilters>): Dashb
     ],
   };
 
-  const recommendedActions = syncRecommendedActions({
+  const recommendedActions = await syncRecommendedActions({
     month: filters.month,
     summary,
     priorityDistricts,

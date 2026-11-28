@@ -18,7 +18,7 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    const updated = updateRecommendedActionStatus(parsed.data.id, parsed.data.status);
+    const updated = await updateRecommendedActionStatus(parsed.data.id, parsed.data.status);
     if (!updated) {
       return NextResponse.json({ error: "Action not found" }, { status: 404 });
     }

@@ -32,26 +32,25 @@ function parseMilestones(summary: string): GrantReportPayload["milestones"] {
   });
 }
 
-export function getGrantReportPayload(
+export async function getGrantReportPayload(
   grantId = "GRANT_AA_2025",
   month = "2025-09"
-): GrantReportPayload {
-  const db = ensureSeeded();
+): Promise<GrantReportPayload> {
+  const db = await ensureSeeded();
 
-  const perfList = db
-    .prepare(
+  const [perfList, monthList] = await Promise.all([
+    db.queryAll<{
+      grant_id: string;
+      grant_name: string;
+      donor: string;
+      covered_districts: string;
+    }>(
       "SELECT DISTINCT grant_id, grant_name, donor, covered_districts FROM grant_performance ORDER BY grant_id"
-    )
-    .all() as Array<{
-    grant_id: string;
-    grant_name: string;
-    donor: string;
-    covered_districts: string;
-  }>;
-
-  const monthList = db
-    .prepare("SELECT DISTINCT reporting_month FROM grant_performance ORDER BY reporting_month")
-    .all() as Array<{ reporting_month: string }>;
+    ),
+    db.queryAll<{ reporting_month: string }>(
+      "SELECT DISTINCT reporting_month FROM grant_performance ORDER BY reporting_month"
+    ),
+  ]);
 
   const validGrantId = perfList.some((g) => g.grant_id === grantId)
     ? grantId
@@ -60,20 +59,25 @@ export function getGrantReportPayload(
     ? month
     : monthList[monthList.length - 1]?.reporting_month ?? "2025-09";
 
-  const performanceRaw = db
-    .prepare(
-      "SELECT * FROM grant_performance WHERE grant_id = ? AND reporting_month = ? LIMIT 1"
-    )
-    .get(validGrantId, validMonth) as unknown as GrantPerformanceRecord;
-  const performance: GrantPerformanceRecord = { ...performanceRaw };
+  const [performanceRaw, financeLines, allGrantMedia] = await Promise.all([
+    db.queryOne<GrantPerformanceRecord>(
+      "SELECT * FROM grant_performance WHERE grant_id = ? AND reporting_month = ? LIMIT 1",
+      [validGrantId, validMonth]
+    ),
+    db.queryAll<GrantFinanceLine>(
+      "SELECT * FROM grant_finance_lines WHERE grant_id = ? AND reporting_month = ? ORDER BY id",
+      [validGrantId, validMonth]
+    ),
+    db.queryAll<EvidenceMediaRecord>(
+      "SELECT * FROM evidence_media WHERE grant_id = ? ORDER BY CASE WHEN reporting_month = ? THEN 0 ELSE 1 END, reporting_month DESC, id",
+      [validGrantId, validMonth]
+    ),
+  ]);
 
-  const financeLines = (
-    db
-      .prepare(
-        "SELECT * FROM grant_finance_lines WHERE grant_id = ? AND reporting_month = ? ORDER BY id"
-      )
-      .all(validGrantId, validMonth) as unknown as GrantFinanceLine[]
-  ).map((line) => ({ ...line }));
+  if (!performanceRaw) {
+    throw new Error(`No grant performance found for ${validGrantId} (${validMonth})`);
+  }
+  const performance: GrantPerformanceRecord = { ...performanceRaw };
 
   const totalApprovedUnits = financeLines.reduce((acc, l) => acc + l.approved_budget_units, 0);
   const totalMonthlyUtilizedUnits = financeLines.reduce(
@@ -87,15 +91,6 @@ export function getGrantReportPayload(
   const overallCumulativeUtilizationRate =
     totalApprovedUnits > 0 ? totalCumulativeUtilizedUnits / totalApprovedUnits : 0;
 
-  // Fetch evidence media for this grant up to/including the selected month (or all for grant, prioritizing matching month)
-  const allGrantMedia = (
-    db
-      .prepare(
-        "SELECT * FROM evidence_media WHERE grant_id = ? ORDER BY CASE WHEN reporting_month = ? THEN 0 ELSE 1 END, reporting_month DESC, id"
-      )
-      .all(validGrantId, validMonth) as unknown as EvidenceMediaRecord[]
-  ).map((m) => ({ ...m }));
-
   // Reconcile directly from school_responses for covered districts in reporting_month
   const coveredDistricts = performance.covered_districts
     .split(";")
@@ -103,15 +98,13 @@ export function getGrantReportPayload(
     .filter(Boolean);
 
   const placeholders = coveredDistricts.map(() => "?").join(",");
-  const schoolRows = (
+  const schoolRows =
     coveredDistricts.length > 0
-      ? db
-          .prepare(
-            `SELECT * FROM school_responses WHERE reporting_month = ? AND district IN (${placeholders})`
-          )
-          .all(validMonth, ...coveredDistricts)
-      : []
-  ) as unknown as SchoolResponseRow[];
+      ? await db.queryAll<SchoolResponseRow>(
+          `SELECT * FROM school_responses WHERE reporting_month = ? AND district IN (${placeholders})`,
+          [validMonth, ...coveredDistricts]
+        )
+      : [];
 
   const reconciledFromPrimary = aggregateRows(schoolRows, "all", "all");
 
