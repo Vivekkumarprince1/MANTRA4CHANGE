@@ -14,7 +14,7 @@ export default function HomePage() {
   });
 
   const initialGrant = getGrantReportPayload("GRANT_AA_2025", "2025-09");
-  const aiConfiguredOnServer = Boolean(process.env.OPENAI_API_KEY?.trim());
+  const aiConfiguredOnServer = Boolean(process.env.GEMINI_API_KEY?.trim());
   const aiDisabledByEnv = process.env.DISABLE_AI_NARRATIVE?.toLowerCase() === "true";
 
   return (

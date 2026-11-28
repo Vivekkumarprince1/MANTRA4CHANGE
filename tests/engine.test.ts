@@ -96,4 +96,40 @@ describe("Grant Reconciliation & AI-Disabled Narrative Fallback", () => {
     expect(progNarrative.mode).toBe("deterministic");
     expect(progNarrative.traceability.factsUsed.length).toBeGreaterThanOrEqual(4);
   });
+
+  it("uses Google Gemini when GEMINI_API_KEY is configured and validates citations", async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    const prevFetch = globalThis.fetch;
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: "Learning Support Grant AA achieved 93.5% PBL completion, 78.8% evidence submission, 59.5% attendance, and 80.2% budget utilization. Cited evidence: [MEDIA_AA_01], [NEWS_AA_01].",
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch;
+
+    try {
+      const grant = getGrantReportPayload("GRANT_AA_2025", "2025-09");
+      const res = await generateGrantNarrative(grant, { disableAi: false });
+      expect(res.mode).toBe("ai");
+      expect(res.provider).toContain("Google Gemini");
+      expect(res.traceability.validationPassed).toBe(true);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+    }
+  });
 });

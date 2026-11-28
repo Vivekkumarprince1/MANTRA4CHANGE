@@ -10,7 +10,7 @@ export async function GET() {
     return NextResponse.json({
       status: "ok",
       schoolRows: row.schoolRows,
-      aiConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       aiDisabledByEnv: process.env.DISABLE_AI_NARRATIVE?.toLowerCase() === "true",
     });
   } catch (error) {

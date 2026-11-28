@@ -33,37 +33,54 @@ async function tryOptionalLlm(
   systemPrompt: string,
   structuredFactsJson: string
 ): Promise<{ text: string; provider: string } | null> {
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const model = process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
+  const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
   try {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    const res = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        messages: [
-          { role: "system", content: systemPrompt },
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
           {
             role: "user",
-            content: `Write a crisp, factual report narrative using ONLY the verified JSON facts below. Never invent districts, schools, numbers, or media IDs not in the JSON.\n\n${structuredFactsJson}`,
+            parts: [
+              {
+                text: `Write a crisp, factual report narrative using ONLY the verified JSON facts below. Never invent districts, schools, numbers, or media IDs not in the JSON.\n\n${structuredFactsJson}`,
+              },
+            ],
           },
         ],
+        generationConfig: {
+          temperature: 0.2,
+        },
       }),
     });
 
     if (!res.ok) return null;
     const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ text?: string }>;
+        };
+      }>;
     };
-    const content = data.choices?.[0]?.message?.content?.trim();
+    const content = data.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text ?? "")
+      .join("")
+      .trim();
     if (!content) return null;
-    return { text: content, provider: `OpenAI (${model})` };
+    return { text: content, provider: `Google Gemini (${model})` };
   } catch {
     return null;
   }
