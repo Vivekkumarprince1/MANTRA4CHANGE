@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "description": "PBL Program Intelligence & Grant Reporting Assistant for Mantra4Change",
   "scripts": {
     "dev": "next dev",

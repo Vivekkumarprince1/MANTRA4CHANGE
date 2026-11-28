@@ -19,5 +19,6 @@ data/*.db-shm
 
 # Misc
 .DS_Store
+.vercel
 *.tsbuildinfo
 next-env.d.ts

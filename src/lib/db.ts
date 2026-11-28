@@ -10,6 +10,9 @@ export function getDbPath(): string {
   if (configured) {
     return path.isAbsolute(configured) ? configured : path.join(process.cwd(), configured);
   }
+  if (process.env.VERCEL === "1" || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    return "/tmp/pbl_intelligence.db";
+  }
   return path.join(process.cwd(), "data", "pbl_intelligence.db");
 }
 
